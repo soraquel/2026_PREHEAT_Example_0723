@@ -1,0 +1,814 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "505ca381",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "\n",
+    "# PreHEAT - Supervised Machine Learning Model Interpretation\n"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3c723eda",
+   "metadata": {},
+   "source": [
+    "## Introduction to Example Dataset and Activity\n",
+    "\n",
+    "In the previous module, we investigated whether a classification-based RF model using well water variables would be accurate predictors of inorganic arsenic (iAs) contamination. While it is helpful to know if certain variables are able to be used to construct a model that accurately predict detectability, from a public health standpoint, it is also helpful to know which of those features contribute the most to a model's accuracy. Therefore, if we can identify the features that are associated with having lower arsenic detection, we can use that information to inform policies when new wells are constructed. In addition to identifying variables with the greatest importance to the algorithm, it is also pertinent to understand the ranges of when a well is more or less likely to have arsenic detected. For example, are wells with a lower flow rate more likely to have arsenic detected? In this module, this will be addressed by extracting variable importance from the same algorithm and plotting it. The two features with the highest variable importance will be identified and used to construct a decision boundary plot to determine how features are associated with iAs detection. "
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "0a506b6d",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "#### Installing required R packages\n",
+    "If you already have these packages installed, you can skip this step, or you can run the below code which checks installation status for you"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6d556871",
+   "metadata": {
+    "message": false,
+    "name": "5-3-Supervised-ML-Interpretation-3"
+   },
+   "outputs": [],
+   "source": [
+    "if (!requireNamespace(\"readxl\"))\n",
+    "  install.packages(\"readxl\");\n",
+    "if (!requireNamespace(\"lubridate\"))\n",
+    "  install.packages(\"lubridate\");\n",
+    "if (!requireNamespace(\"tidyverse\"))\n",
+    "  install.packages(\"tidyverse\");\n",
+    "if (!requireNamespace(\"caret\"))\n",
+    "  install.packages(\"caret\");\n",
+    "if (!requireNamespace(\"randomForest\"))\n",
+    "  install.packages(\"randomForest\");"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "bfa69a8c-d651-4a05-8cb0-764e9bf6df87",
+   "metadata": {},
+   "source": [
+    "The `themis` package has not been installed on Jupyterhub and we do not have read/write access to where R packages are usually installed. Lets create a new path and install `themis`."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "68bf6979-0c0f-4f69-9c58-00060910ddc2",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# Create new directory\n",
+    "install_dir <- path.expand(\"~/R/library\")\n",
+    "dir.create(install_dir, recursive = TRUE)\n",
+    "\n",
+    "# Add director to path\n",
+    ".libPaths(c(install_dir, .libPaths()))\n",
+    "\n",
+    "# Install package\n",
+    "install.packages(\"themis\", lib = install_dir)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "7672a138",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "#### Loading R packages required for this session"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "95df2f25",
+   "metadata": {
+    "message": false,
+    "name": "5-3-Supervised-ML-Interpretation-4"
+   },
+   "outputs": [],
+   "source": [
+    "library(readxl)\n",
+    "library(lubridate)\n",
+    "library(tidyverse)\n",
+    "library(caret)\n",
+    "library(randomForest)\n",
+    "library(e1071)\n",
+    "library(ggsci)\n",
+    "library(themis)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "5e4b8273",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "#### Importing example dataset"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "c003aa71",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-6"
+   },
+   "outputs": [],
+   "source": [
+    "# Load the data\n",
+    "arsenic_data <- data.frame(read_excel(\"shared-data/data-in/Arsenic_data.xlsx\"))\n",
+    "\n",
+    "# View the top of the dataset\n",
+    "head(arsenic_data) "
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "567e0f90",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "### Changing Data Types \n",
+    "As previously, convert the data types. "
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "40d26802",
+   "metadata": {
+    "lines_to_next_cell": 0,
+    "name": "5-3-Supervised-ML-Interpretation-7"
+   },
+   "outputs": [],
+   "source": [
+    "# Convert Detect_Concentration from a character to a factor\n",
+    "# and set ND as the reference level and convert date\n",
+    "# https://dplyr.tidyverse.org/reference/mutate.html\n",
+    "arsenic_data <- dplyr::mutate(\n",
+    "  arsenic_data,\n",
+    "  Detect_Concentration = relevel(factor(Detect_Concentration), ref = \"ND\"),\n",
+    "  Water_Sample_Date = lubridate::mdy(Water_Sample_Date)\n",
+    ")\n",
+    "\n",
+    "# Remove the Well_ID column\n",
+    "arsenic_data <- dplyr::select(arsenic_data, -Well_ID)\n",
+    "\n",
+    "# Look at the first six rows\n",
+    "head(arsenic_data)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "9f20ac20",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "### Setting up Cross Validation\n",
+    "Note that the code below is different than the code presented in the previous notebook. Both coding methods are valid and produce comparable results, however we wanted to present another way to run *k*-fold cross validation and random forest. In 5-fold cross validation (CV), there are 5 equally-sized folds (ideally!). This means that 80% of the original dataset is split into the 4 folds that comprise the training set and the remaining 20% in the last fold is reserved for the test set. \n",
+    "\n",
+    "Previously, the `trainControl()` function was used for CV. This time we'll use the `createFolds()` function also from the *caret* package. "
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "58c308ff",
+   "metadata": {
+    "lines_to_next_cell": 0,
+    "name": "5-3-Supervised-ML-Interpretation-8"
+   },
+   "outputs": [],
+   "source": [
+    "# Setting seed for reproducibility\n",
+    "set.seed(12)\n",
+    "\n",
+    "# 5-fold cross validation\n",
+    "arsenic_index = caret::createFolds(arsenic_data$Detect_Concentration, k = 5) \n",
+    "\n",
+    "# Seeing if about 20% of the records are in the testing set\n",
+    "kfold1 = arsenic_index[[1]]\n",
+    "length(kfold1)/nrow(arsenic_data)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "a80ff5ec-10b0-4713-9ab6-a1ce3879e848",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "# Creating vectors for parameters to be tuned\n",
+    "ntree_values = c(50, 250, 500) # number of decision trees \n",
+    "p = dim(arsenic_data)[2] - 1 # number of predictor variables in the dataset\n",
+    "mtry_values = c(sqrt(p), p/2, p) # number of predictors to be used in the model"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "8a4bd170",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "## Predicting iAs Detection with a Random Forest (RF) Model\n",
+    "Notice that in the code below we are choosing the final RF model to be the one with the lowest out of bag (OOB) error. In the previous module, the final model was chosen based on the highest accuracy, however this is a similar approach here given that OOB error = 1 - Accuracy."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "c74a10ce",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-9"
+   },
+   "outputs": [],
+   "source": [
+    "# Setting the seed again so the predictions are consistent\n",
+    "set.seed(12)\n",
+    "\n",
+    "# Creating an empty dataframe to save the confusion matrix metrics and variable importance\n",
+    "metrics = data.frame()\n",
+    "variable_importance_df = data.frame()\n",
+    "\n",
+    "# Iterating through the cross validation folds\n",
+    "for (i in 1:length(arsenic_index)){\n",
+    "    # Training data\n",
+    "    data_train = arsenic_data[-arsenic_index[[i]],]\n",
+    "    \n",
+    "    # Test data\n",
+    "    data_test = arsenic_data[arsenic_index[[i]],]\n",
+    "    \n",
+    "    # Creating empty lists and dataframes to store errors \n",
+    "    reg_rf_pred_tune = list()\n",
+    "    rf_OOB_errors = list()\n",
+    "    rf_error_df = data.frame()\n",
+    "    \n",
+    "    # Tuning parameters: using ntree and mtry values to determine which combination yields the smallest OOB error \n",
+    "    # from the validation datasets\n",
+    "    for (j in 1:length(ntree_values)){\n",
+    "        for (k in 1:length(mtry_values)){\n",
+    "            \n",
+    "            # Running RF to tune parameters\n",
+    "            reg_rf_pred_tune[[k]] = randomForest(Detect_Concentration ~ ., data = data_train, \n",
+    "                                                 ntree = ntree_values[j], mtry = mtry_values[k])\n",
+    "            # Obtaining the OOB error\n",
+    "            rf_OOB_errors[[k]] = data.frame(\"Tree Number\" = ntree_values[j], \"Variable Number\" = mtry_values[k], \n",
+    "                                   \"OOB_errors\" = reg_rf_pred_tune[[k]]$err.rate[ntree_values[j],1])\n",
+    "            \n",
+    "            # Storing the values in a dataframe\n",
+    "            rf_error_df = rbind(rf_error_df, rf_OOB_errors[[k]])\n",
+    "        }\n",
+    "    }\n",
+    "    \n",
+    "    # Finding the lowest OOB error from the 5 folds using best number of predictors at split\n",
+    "    best_oob_errors <- which(rf_error_df$OOB_errors == min(rf_error_df$OOB_errors))\n",
+    "\n",
+    "    # Now running RF on the entire training set with the tuned parameters\n",
+    "    # This will be done 5 times for each fold\n",
+    "    reg_rf <- randomForest(Detect_Concentration ~ ., data = data_train,\n",
+    "                               ntree = rf_error_df$Tree.Number[min(best_oob_errors)],\n",
+    "                               mtry = rf_error_df$Variable.Number[min(best_oob_errors)])\n",
+    "\n",
+    "    # Predicting on test set and adding the predicted values as an additional column to the test data\n",
+    "    data_test$Pred_Detect_Concentration = predict(reg_rf, newdata = data_test, type = \"response\")\n",
+    "    matrix = confusionMatrix(data = data_test$Pred_Detect_Concentration, \n",
+    "                             reference = data_test$Detect_Concentration, positive = \"D\")\n",
+    "    \n",
+    "    # Extracting accuracy, sens, spec, PPV, NPV and adding to the dataframe to take mean later\n",
+    "    matrix_values = data.frame(t(c(matrix$byClass[11])), t(c(matrix$byClass[1:4])))\n",
+    "    metrics = rbind(metrics, matrix_values)\n",
+    "\n",
+    "    metrics\n",
+    "\n",
+    "    # Extracting variable importance\n",
+    "    variable_importance_values = data.frame(importance(reg_rf)) %>%\n",
+    "        rownames_to_column(var = \"Predictor\")\n",
+    "    variable_importance_df = rbind(variable_importance_df, variable_importance_values)\n",
+    "}\n",
+    "\n",
+    "# Taking average across the 5 folds\n",
+    "metrics = metrics %>%\n",
+    "        summarise(`Balanced Accuracy` = mean(Balanced.Accuracy), Sensitivity = mean(Sensitivity), \n",
+    "              Specificity = mean(Specificity), PPV = mean(Pos.Pred.Value), NPV = mean(Neg.Pred.Value))\n",
+    "\n",
+    "variable_importance_df = variable_importance_df %>%\n",
+    "    group_by(Predictor) %>%\n",
+    "    summarise(MeanDecreaseGini = mean(MeanDecreaseGini)) %>%\n",
+    "    # Sorting from highest to lowest\n",
+    "    arrange(-MeanDecreaseGini)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "137a701c",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "Double check that when using this new method, our results are still comparable. "
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "066dbee0",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-11"
+   },
+   "outputs": [],
+   "source": [
+    "# First comparing results to the previous module\n",
+    "round(metrics, 2)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "83c39574",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-12"
+   },
+   "outputs": [],
+   "source": [
+    "variable_importance_df"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3241fabe",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "Although we have the results we need, let's take it a step further and plot the data.\n",
+    "\n",
+    "### Reformatting the dataframe for plotting \n",
+    "First, the dataframe will be transformed so that the figure is more legible. Specifically, spaces will be added between the variables, and the `Predictor` column will be put into a factor to rearrange the order of the variables from lowest to highest mean decrease gini."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "5a3b3cad",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-13"
+   },
+   "outputs": [],
+   "source": [
+    "# Adding spaces between the variables that need the space\n",
+    "modified_variable_importance_df = variable_importance_df %>%\n",
+    "     mutate(Predictor = gsub(\"_\", \" \", Predictor))\n",
+    "\n",
+    "# Saving the order of the variables from lowest to highest mean decrease gini by putting into a factor\n",
+    "predictor_order = rev(modified_variable_importance_df$Predictor)\n",
+    "modified_variable_importance_df$Predictor = factor(modified_variable_importance_df$Predictor, \n",
+    "                                                   levels = predictor_order)\n",
+    "\n",
+    "head(modified_variable_importance_df)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "af17a560",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "## Variable Importance Plot"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "c84e02bf",
+   "metadata": {
+    "fig.align": "center",
+    "lines_to_next_cell": 0,
+    "name": "5-3-Supervised-ML-Interpretation-14",
+    "out.width": "65%"
+   },
+   "outputs": [],
+   "source": [
+    "ggplot(data = modified_variable_importance_df , \n",
+    "             aes(x = MeanDecreaseGini, y = Predictor, size = 2)) + \n",
+    "  geom_point() + \n",
+    "  theme_light() + \n",
+    "  theme(axis.line = element_line(color = \"black\"), #making x and y axes black\n",
+    "        axis.text = element_text(size = 12), #changing size of x axis labels\n",
+    "        axis.title = element_text(face = \"bold\", size = rel(1.7)), #changes axis titles\n",
+    "        legend.title = element_text(face = 'bold', size = 14), #changes legend title\n",
+    "        legend.text = element_text(size = 12), #changes legend text\n",
+    "        strip.text.x = element_text(size = 15, face = \"bold\"), #changes size of facet x axis \n",
+    "        strip.text.y = element_text(size = 15, face = \"bold\")) + #changes size of facet y axis \n",
+    "  labs(x = 'Variable Importance', y = 'Predictor') + #changing axis labels \n",
+    "  \n",
+    "  guides(size = \"none\")#removing size legend"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "7d7d9a17",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "### Environmental Health Question 1\n",
+    "After plotting variable importance from highest to lowest, which two predictors have the highest variable importance on the predictive accuracy of iAs detection from a RF algorithm?\n",
+    "\n",
+    "\n",
+    "<!-- :::answer\n",
+    "**Answer**: From the variable importance dataframe and plot, we can see that casing depth and pH had the greatest impact on RF followed by water sample date, flow rate, static water depth, and well depth in descending order. \n",
+    "::: -->\n",
+    "\n",
+    "<!-- Since casing depth and pH have been identified as the predictors with the highest variable importance, they will be prioritized as the two predictors included in the decision boundary plot example below. -->\n",
+    "\n",
+    "\n",
+    "### Decision Boundary Calculation\n",
+    "\n",
+    "First, models will be trained using only casing depth and pH as variables. Since, the decision boundary plot will be used for visualization purposes, and a 2-D figure can only plot two variables, we will not worry about tuning the parameters as was previously done. In this module, we're creating a decision boundary based on a random forest model, however we'll also explore what decision boundaries look like for other algorithms including support vector machine (SVM), and k nearest neighbor (KNN), logistic regression. Each supervised ML method has its advantages and performance is dependent upon the situation and the dataset. Therefore, it is common to see multiple models used to predict an outcome of interest. Let's create additional boundary plots still using casing depth and pH, but this time we will use logistic regression, SVM, and KNN as comparisons to RF."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "30926d99",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-15"
+   },
+   "outputs": [],
+   "source": [
+    "# Creating a dataframe with variables based on the highest predictors\n",
+    "highest_pred_data = data.frame(arsenic_data[,c(\"Casing_Depth\", \"pH\", \"Detect_Concentration\")])\n",
+    "\n",
+    "# Training RF\n",
+    "rf_detect_arsenic = randomForest(Detect_Concentration~., data = highest_pred_data)\n",
+    "\n",
+    "# Logistic regression\n",
+    "lr_detect_arsenic = glm(Detect_Concentration~., data = highest_pred_data, family = binomial(link = 'logit'))\n",
+    "\n",
+    "# SVM with a radial kernel (hyperplane)\n",
+    "svm_detect_arsenic = svm(Detect_Concentration~., data = highest_pred_data, kernel = \"radial\")\n",
+    "\n",
+    "# KNN\n",
+    "knn_detect_arsenic = knn3(Detect_Concentration~., data = highest_pred_data) # specifying 2 classes"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "b2e31394",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "From these predictions, decision boundaries will be calculated. This will be done by predicting `Detect_Concentration` between a grid of values - specifically the minimum and maximum of the two predictors (casing depth and pH). A non-linear line will be drawn on the plot to separate the two classes. "
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f78f2856",
+   "metadata": {
+    "lines_to_next_cell": 0,
+    "name": "5-3-Supervised-ML-Interpretation-16"
+   },
+   "outputs": [],
+   "source": [
+    "get_grid_df <- function(classification_model, data, resolution = 100, predict_type) {\n",
+    "    # This function predicts the outcome (Detect_Concentration) at evenly spaced data points using the two variables (pH and casing depth)\n",
+    "    # to create a decision boundary between the outcome classes (detect and non-detect samples).\n",
+    "\n",
+    "    # :parameters: a classification-based supervised machine learning model, dataset containing the predictors and outcome variable,\n",
+    "    # specifies the number of data points to make between the minimum and maximum predictor values, prediction type\n",
+    "    # :output: a grid of values for both predictors and their corresponding predicted outcome class\n",
+    "\n",
+    "    # Grabbing only the predictor data\n",
+    "    predictor_data <- data[,1:2]\n",
+    "    \n",
+    "    # Creating a dataframe that contains the min and max for both features\n",
+    "    min_max_df <- sapply(predictor_data, range, na.rm = TRUE)\n",
+    "\n",
+    "    # Creating a vector of evenly spaced points between the min and max for the first variable (casing depth)\n",
+    "    variable1_vector <- seq(min_max_df[1,1], min_max_df[2,1], length.out = resolution)\n",
+    "    # Creating a vector of evenly spaced points between the min and max for the second variable (pH)\n",
+    "    variable2_vector <- seq(min_max_df[1,2], min_max_df[2,2], length.out = resolution)\n",
+    "\n",
+    "    # Creating a dataframe of grid values by combining the two vectors\n",
+    "    grid_df <- data.frame(cbind(rep(variable1_vector, each = resolution), rep(variable2_vector, \n",
+    "                                                                              time = resolution)))\n",
+    "    colnames(grid_df) <- colnames(min_max_df)\n",
+    "    \n",
+    "    # Predicting class label based on all the predictor pairs of data\n",
+    "    grid_df$Pred_Class = predict(classification_model, grid_df, type = predict_type)\n",
+    "    \n",
+    "    return(grid_df)\n",
+    "}\n",
+    "\n",
+    "# calling function\n",
+    "# RF\n",
+    "grid_df_rf = get_grid_df(rf_detect_arsenic, highest_pred_data, predict_type = \"class\") %>% \n",
+    "  # Adding in a column that indicates the model so all the dataframes can be combined\n",
+    "  mutate(Model = \"A. Random Forest\")\n",
+    "\n",
+    "# SVM with a radial kernel (hyperplane)\n",
+    "grid_df_svm = get_grid_df(svm_detect_arsenic, highest_pred_data, predict_type = \"class\") %>%\n",
+    "  mutate(Model = \"B. Support Vector Machine\")\n",
+    "\n",
+    "# KNN\n",
+    "grid_df_knn = get_grid_df(knn_detect_arsenic, highest_pred_data, predict_type = \"class\") %>%\n",
+    "    mutate(Model = \"C. K Nearest Neighbor\")\n",
+    "\n",
+    "# Logistic regression\n",
+    "grid_df_lr = get_grid_df(lr_detect_arsenic, highest_pred_data, predict_type = \"response\") %>%\n",
+    "  # First specifying the cutoff point for logistic regression predictions\n",
+    "  # If the response is >= 0.5 it will be classified as a detect prediction\n",
+    "    mutate(Pred_Class = relevel(factor(ifelse(Pred_Class >= 0.5, \"D\", \"ND\")), ref = \"ND\"), \n",
+    "           Model = \"D. Logistic Regression\")\n",
+    "\n",
+    "# Creating 1 dataframe\n",
+    "grid_df = rbind(grid_df_rf, grid_df_lr, grid_df_svm, grid_df_knn)\n",
+    "\n",
+    "# Viewing the dataframe to be plotted\n",
+    "head(grid_df)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "f9447398",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "## Decision Boundary Plot\n",
+    "\n",
+    "Now let's plot the grid of predictions with the sampled data."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "44646532",
+   "metadata": {
+    "fig.align": "center",
+    "fig.height": 10,
+    "fig.width": 15,
+    "name": "5-3-Supervised-ML-Interpretation-17",
+    "warning": false
+   },
+   "outputs": [],
+   "source": [
+    "# Make plot larger\n",
+    "options(repr.plot.width = 16, repr.plot.height = 10)\n",
+    "\n",
+    "# choosing palette from package\n",
+    "ggsci_colors = pal_npg()(5)\n",
+    "\n",
+    "ggplot() +\n",
+    "  geom_point(data = arsenic_data, aes(x = pH, y = Casing_Depth, color = Detect_Concentration),\n",
+    "            position = position_jitter(w = 0.1, h = 0.1), size = 4, alpha = 0.8) + \n",
+    "  geom_contour(data = grid_df, aes(x = pH, y = Casing_Depth, z = as.numeric(Pred_Class == \"D\")), \n",
+    "               color = \"black\", breaks = 0.5) + # adds contour line\n",
+    "  geom_point(data = grid_df, aes(x = pH, y = Casing_Depth, color = Pred_Class), \n",
+    "             size = 0.1) + # shades plot\n",
+    "  xlim(5.9, NA) + # changes the limits of the x axis\n",
+    "  \n",
+    "  facet_wrap(~Model, scales = 'free') + \n",
+    "\n",
+    "  theme_light() + \n",
+    "  theme(axis.line = element_line(color = \"black\"), #making x and y axes black\n",
+    "        axis.text = element_text(size = 10), #changing size of x axis labels\n",
+    "        axis.title = element_text(face = \"bold\", size = rel(1.7)), #changes axis titles\n",
+    "        legend.title = element_text(face = 'bold', size = 12), #changes legend title\n",
+    "        legend.text = element_text(size = 12), #changes legend text\n",
+    "        legend.position = \"bottom\", # move legend to top left corner\n",
+    "        legend.background = element_rect(color = 'black', fill = 'white', linetype = 'solid'), # changes legend background\n",
+    "        strip.text = element_text(size = 15, face = \"bold\")) +  #changes size of facet x axis \n",
+    "  labs(y = 'Casing Depth (ft)') + #changing axis labels\n",
+    "\n",
+    "  scale_color_manual(name = \"Arsenic Detection\", # renaming the legend\n",
+    "                     values = ggsci_colors[c(4,5)],\n",
+    "                      labels = c('Non-Detect','Detect')) # renaming the classes\n",
+    "\n"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "39ec51c1",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "### Environmental Health Question 2\n",
+    "Using the two features with the highest variable importance, under what conditions are we more likely to predict detectable iAs in wells based on a decision boundary plot?\n",
+    "\n",
+    "\n",
+    "<!-- :::answer\n",
+    "**Answer**: There is some overlap between detect and non-detect iAs samples; however, it is evident that wells with detectable levels of iAs were more likely to have lower (<80 ft) casing depths and a more basic pH (> 7) based on RF and KNN models. It seems like SVM and logistic regression could have potentially captured a greater \"detect\" region indicating that the models likely struggled to predict \"detect\" values. In the next section, SMOTE will be used to see if these decision boundaries can be improved.\n",
+    "::: -->\n",
+    "\n",
+    "\n",
+    "## Decision Boundary Plot Incorporating SMOTE\n",
+    "\n",
+    "Here, we will create a decision boundary plot still using casing depth and pH, but this time we will make our dataset more balance to see how improve model performance visually. The **Synthetic Minority Oversampling Technique (SMOTE)** will be used to make the dataset more balanced by oversampling the minority class (detect values) and undersampling the majority class (non-detect values). \n",
+    "\n",
+    "Starting by training each model:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "e1679652",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-18"
+   },
+   "outputs": [],
+   "source": [
+    "# Using SMOTE first to balance classes\n",
+    "balanced_highest_pred_data = smotenc(highest_pred_data, \"Detect_Concentration\")\n",
+    "\n",
+    "# Training RF\n",
+    "rf_detect_arsenic = randomForest(Detect_Concentration~., data = balanced_highest_pred_data)\n",
+    "\n",
+    "# Logistic regression\n",
+    "lr_detect_arsenic = glm(Detect_Concentration~., data = balanced_highest_pred_data, family = binomial(link = 'logit'))\n",
+    "\n",
+    "# SVM with a radial kernel (hyperplane)\n",
+    "svm_detect_arsenic = svm(Detect_Concentration~., data = balanced_highest_pred_data, kernel = \"radial\")\n",
+    "\n",
+    "# KNN\n",
+    "knn_detect_arsenic = knn3(Detect_Concentration~., data = balanced_highest_pred_data) # specifying 2 classes  "
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "c1641989",
+   "metadata": {
+    "lines_to_next_cell": 0
+   },
+   "source": [
+    "Now calling the `get_grid_df()` function we created above to create a grid of predictions. "
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "028c188d",
+   "metadata": {
+    "name": "5-3-Supervised-ML-Interpretation-19"
+   },
+   "outputs": [],
+   "source": [
+    "# Calling function\n",
+    "# RF\n",
+    "balanced_grid_df_rf = get_grid_df(rf_detect_arsenic, balanced_highest_pred_data, predict_type = \"class\") %>% \n",
+    "  # Adding in a column that indicates the model so all the dataframes can be combined\n",
+    "  mutate(Model = \"A. Random Forest\")\n",
+    "\n",
+    "# SVM with a radial kernel (hyperplane)\n",
+    "balanced_grid_df_svm = get_grid_df(svm_detect_arsenic, balanced_highest_pred_data, predict_type = \"class\") %>%\n",
+    "  mutate(Model = \"B. Support Vector Machine\")\n",
+    "\n",
+    "# KNN\n",
+    "balanced_grid_df_knn = get_grid_df(knn_detect_arsenic, balanced_highest_pred_data, predict_type = \"class\") %>%\n",
+    "    mutate(Model = \"C. K Nearest Neighbor\")\n",
+    "\n",
+    "# Logistic regression\n",
+    "balanced_grid_df_lr = get_grid_df(lr_detect_arsenic, balanced_highest_pred_data, predict_type = \"response\") %>%\n",
+    "  # First specifying the cutoff point for logistic regression predictions\n",
+    "  # If the response is >= 0.5 it will be classified as a detect prediction\n",
+    "    mutate(Pred_Class = relevel(factor(ifelse(Pred_Class >= 0.5, \"D\", \"ND\")), ref = \"ND\"), \n",
+    "           Model = \"D. Logistic Regression\")\n",
+    "\n",
+    "\n",
+    "# Creating 1 dataframe\n",
+    "balanced_grid_df = rbind(balanced_grid_df_rf, balanced_grid_df_lr, balanced_grid_df_svm, balanced_grid_df_knn)\n",
+    "\n",
+    "# Viewing the dataframe to be plotted\n",
+    "head(balanced_grid_df)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "9df49c2a",
+   "metadata": {
+    "fig.align": "center",
+    "fig.height": 10,
+    "fig.width": 15,
+    "lines_to_next_cell": 0,
+    "name": "5-3-Supervised-ML-Interpretation-20",
+    "warning": false
+   },
+   "outputs": [],
+   "source": [
+    "# Make plot larger\n",
+    "options(repr.plot.width = 16, repr.plot.height = 10)\n",
+    "\n",
+    "# choosing palette from package\n",
+    "ggsci_colors = pal_npg()(5)\n",
+    "\n",
+    "ggplot() +\n",
+    "  geom_point(data = arsenic_data, aes(x = pH, y = Casing_Depth, color = Detect_Concentration),\n",
+    "            position = position_jitter(w = 0.1, h = 0.1), size = 4, alpha = 0.8) + \n",
+    "  geom_contour(data = balanced_grid_df, aes(x = pH, y = Casing_Depth, z = as.numeric(Pred_Class == \"D\")), \n",
+    "               color = \"black\", breaks = 0.5) + # adds contour line\n",
+    "  geom_point(data = balanced_grid_df, aes(x = pH, y = Casing_Depth, color = Pred_Class), \n",
+    "             size = 0.1) + # shades plot\n",
+    "  xlim(5.9, NA) + # changes the limits of the x axis\n",
+    "  \n",
+    "  facet_wrap(~Model, scales = 'free') + \n",
+    "\n",
+    "  theme_light() + \n",
+    "  theme(axis.line = element_line(color = \"black\"), #making x and y axes black\n",
+    "        axis.text = element_text(size = 10), #changing size of x axis labels\n",
+    "        axis.title = element_text(face = \"bold\", size = rel(1.7)), #changes axis titles\n",
+    "        legend.title = element_text(face = 'bold', size = 12), #changes legend title\n",
+    "        legend.text = element_text(size = 12), #changes legend text\n",
+    "        legend.position = \"bottom\", # move legend to top left corner\n",
+    "        legend.background = element_rect(color = 'black', fill = 'white', linetype = 'solid'), # changes legend background\n",
+    "        strip.text = element_text(size = 15, face = \"bold\")) +  #changes size of facet x axis \n",
+    "  labs(y = 'Casing Depth (ft)') + #changing axis labels\n",
+    "\n",
+    "  scale_color_manual(name = \"Arsenic Detection\", # renaming the legend\n",
+    "                     values = ggsci_colors[c(4,5)],\n",
+    "                      labels = c('Non-Detect','Detect')) # renaming the classes"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "77aa04fa",
+   "metadata": {},
+   "source": [
+    "### Answer to Environmental Health Question 3\n",
+    "How do the decision boundaries shift after incorporating SMOTE to address class imbalance?\n",
+    "\n",
+    "<!-- :::answer\n",
+    "**Answer**: It is still evident that wells with detectable levels of iAs were more likely to have lower (<80 ft) casing depths and a more basic pH (> 7). However, we see the greatest shifts in the decision boundaries of SVM and logistic regression with both models now predicting greater regions to detectable iAs levels.\n",
+    "::: -->\n",
+    "\n",
+    "## Concluding Remarks\n",
+    "In conclusion, this training module provided methodologies to aid in the interpretation of supervised ML with variable importance and decision boundary plots. Variable importance helps quantify the impact of each feature's importance on an algorithm's predictivity. The most important or environmentally-relevant predictors can be selected in a decision boundary plot to further understand and visualize the features impact on the model's classification. \n",
+    "\n",
+    "### Additional Resources\n",
+    "\n",
+    "+ Christoph Molnar. (2019, August 27). Interpretable Machine Learning. Github.io. https://christophm.github.io/interpretable-ml-book/\n",
+    "+ [Variable Importance](https://compgenomr.github.io/book/trees-and-forests-random-forests-in-action.html#variable-importance-1)\n",
+    "+ [Decision Boundary](https://rpubs.com/ZheWangDataAnalytics/DecisionBoundary)\n",
+    "\n",
+    "\n",
+    "### Test Your Knowledge \n",
+    "\n",
+    "\n",
+    "1. Using the \"Manganese_data.xlsx\", use RF to determine if well water data can be accurate predictors of manganese detection as was done in the previous module. However, this time, incorporate SMOTE in the model. Feel free to use either the `trainControl()` or `createFolds()` function for CV. Extract the variable importance for each predictor on a RF model. What two features have the highest variable importance? **Hint**: Regardless of the cross validation function you choose, run SMOTE on the training dataset only to create a more balanced training set while the test set will remain unchanged. \n",
+    "\n",
+    "2. Using casing depth and the feature with the highest variable importance, construct a decision boundary plot. Under what conditions are a well more likely to predict detectable manganese levels based on a decision boundary plot?\n"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "c0f64d0c-4b52-495d-abee-ece25d76a390",
+   "metadata": {},
+   "outputs": [],
+   "source": []
+  }
+ ],
+ "metadata": {
+  "jupytext": {
+   "cell_metadata_filter": "tags,name,message,fig.height,fig.width,fig.align,out.width,eval,warning,echo,-all",
+   "main_language": "R",
+   "notebook_metadata_filter": "-all"
+  },
+  "kernelspec": {
+   "display_name": "R",
+   "language": "R",
+   "name": "ir"
+  },
+  "language_info": {
+   "codemirror_mode": "r",
+   "file_extension": ".r",
+   "mimetype": "text/x-r-source",
+   "name": "R",
+   "pygments_lexer": "r",
+   "version": "4.6.1"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
